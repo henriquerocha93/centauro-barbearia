@@ -10,7 +10,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 
 const app = {
-    APP_VERSION: 80.62, // Manter igual ao ?v= do app_v15.js no index.html
+    APP_VERSION: 80.63, // Manter igual ao ?v= do app_v15.js no index.html
     state: {
         view: 'home',
         user: null, // { id: 1, name: 'Henri', role: 'admin' }
@@ -741,6 +741,7 @@ const app = {
                     pendingSubscriptions: this.state.pendingSubscriptions || [],
                     lastConsumptionView: this.state.lastConsumptionView || 0,
                     lastUpdate: this.state.lastUpdate || 0,
+                    needsSync: true,
                     _deletedIds: this.state._deletedIds || [],
                     deletedProductIds: this.state.deletedProductIds || [],
                     _pendingStockDeltas: this.state._pendingStockDeltas || {}
@@ -780,6 +781,7 @@ const app = {
         this.state.isSyncing = true;
         this.state.syncPending = false;
         const currentSyncTimestamp = this.state.lastUpdate;
+        let syncSucceeded = false;
 
         try {
             const now = new Date().getTime();
@@ -919,6 +921,7 @@ const app = {
             payload.settings = this.state.settings || {};
             payload.openingBalances = this.state.openingBalances || {};
             payload.lastConsumptionView = this.state.lastConsumptionView || 0;
+            this.state.lastUpdate = Math.max(Date.now(), (cloudData && cloudData.lastUpdate ? Number(cloudData.lastUpdate) : 0) + 1);
             payload.lastUpdate = this.state.lastUpdate;
             payload.minAppVersion = this.APP_VERSION;
             payload.updatedBy = this.state.user ? this.state.user.name : 'Sistema';
@@ -942,6 +945,7 @@ const app = {
             }
 
             await update(dbRef, sanitizedPayload);
+            syncSucceeded = true;
             this._lastCloudData = { ...(this._lastCloudData || {}), ...sanitizedPayload };
             
             if (this.state._pendingStockDeltas && typeof this.state._pendingStockDeltas === 'object') {
@@ -984,11 +988,21 @@ const app = {
         } finally {
             this.state.isSyncing = false;
             
-            // Se o timestamp local continua o mesmo de quando o sync começou,
+            // Se o timestamp local continua o mesmo de quando o sync começou (ou foi avançado apenas por este sync),
             // significa que não houve edições locais novas concorrentes. Podemos limpar o needsSync.
-            if (this.state.lastUpdate === currentSyncTimestamp) {
+            if (syncSucceeded && !this.state.syncPending) {
                 this.state.needsSync = false;
                 this.state._deletedIds = []; // [BLINDAGEM] Confirma remoções locais e limpa cache de deletados
+                try {
+                    const raw = localStorage.getItem(this.getStorageKey());
+                    if (raw) {
+                        const parsed = JSON.parse(raw);
+                        parsed.needsSync = false;
+                        parsed._deletedIds = [];
+                        parsed.lastUpdate = this.state.lastUpdate;
+                        localStorage.setItem(this.getStorageKey(), JSON.stringify(parsed));
+                    }
+                } catch (e) { }
             }
 
             // Se houve edições locais concorrentes (syncPending ou needsSync ainda ativo),
@@ -1617,8 +1631,19 @@ const app = {
                             }
                             const localLastUpdate = this.state.lastUpdate || 0;
 
+                            // [BLINDAGEM CONTRA SOBRESCRITA POR CACHE ANTIGO]
+                            // Se o dispositivo local tem dados mais recentes (needsSync persistido ou localLastUpdate > cloudLastUpdate válido),
+                            // mescla sem perder os registros locais e sobe imediatamente para a nuvem.
+                            const localIsNewer = localLastUpdate > cloudLastUpdate && localLastUpdate <= (Date.now() + 60000);
+                            if (localIsNewer && !this.state.needsSync) {
+                                this.state.needsSync = true;
+                            }
+
                             // [INSTANTÂNEO] Se a nuvem tem dados novos (sessões master SEMPRE processam os dados reais da nuvem)
                             if (!this.state.user?.isMasterSession && (this.state.needsSync || this.state.isSyncing) && cloudLastUpdate <= localLastUpdate && localLastUpdate > 0) {
+                                if (this.state.needsSync && !this.state.isSyncing) {
+                                    setTimeout(() => this.syncToFirebase(), 50);
+                                }
                                 return;
                             }
 
