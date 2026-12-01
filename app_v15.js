@@ -10,7 +10,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 });
 
 const app = {
-    APP_VERSION: 80.63, // Manter igual ao ?v= do app_v15.js no index.html
+    APP_VERSION: 80.64, // Manter igual ao ?v= do app_v15.js no index.html
     state: {
         view: 'home',
         user: null, // { id: 1, name: 'Henri', role: 'admin' }
@@ -1012,6 +1012,29 @@ const app = {
                 this.state.syncPending = false;
                 setTimeout(() => this.syncToFirebase(), 50);
             }
+        }
+    },
+
+    logImmutableAudit(type, record) {
+        if (!this.db || !record) return;
+        try {
+            const tenantId = this.getTenantId();
+            if (!tenantId) return;
+            const auditBase = (tenantId === 'centauro') ? 'audit_logs/centauro/' : `audit_logs/${tenantId}/`;
+            const rawDate = record.date || this.getTodayDate();
+            const dateKey = String(rawDate).slice(0, 10);
+            const entryKey = `${type}_${record.id || Date.now()}_${Date.now()}`;
+            const entry = JSON.parse(JSON.stringify({
+                type,
+                savedAt: new Date().toISOString(),
+                savedBy: this.state.user ? this.state.user.name : 'Cliente/Sistema',
+                record
+            }));
+            set(ref(this.db, `${auditBase}${dateKey}/${entryKey}`), entry).catch(err => {
+                console.warn('⚠️ Falha ao gravar log imutável:', err);
+            });
+        } catch (e) {
+            console.warn('⚠️ Erro ao preparar log imutável:', e);
         }
     },
 
@@ -5157,6 +5180,7 @@ const app = {
         };
         if (!this.state.transactions) this.state.transactions = [];
         this.state.transactions.push(transaction);
+        this.logImmutableAudit('transaction', transaction);
         if (!skipSave) {
             this.saveState();
         }
@@ -7386,6 +7410,7 @@ const app = {
             origin: `Encaixe (${this.state.user.role === 'admin' ? 'Recepção' : (this.state.user.role === 'totem' ? 'Totem' : 'Barbeiro')}: ${this.state.user.name})`
         };
         this.state.appointments.push(apt);
+        this.logImmutableAudit('appointment_created', apt);
         this.saveState(); // PERSISTÊNCIA ADICIONADA
 
         // [PUSH NOTIFICATION] Notificar barbeiro do novo encaixe
@@ -7512,6 +7537,7 @@ const app = {
             origin: this.state.user.role === 'admin' ? 'Recepção' : (this.state.user.role === 'totem' ? 'Totem' : `Barbeiro (${this.state.user.name})`)
         };
         this.state.appointments.push(apt);
+        this.logImmutableAudit('appointment_created', apt);
         this.saveState();
 
         // [PUSH NOTIFICATION] Notificar barbeiro do novo encaixe (cliente novo)
@@ -8674,6 +8700,7 @@ const app = {
             apt.finalPrice = totalBase; // Guardar o preço total (Serviço + Produtos)
             delete apt._originalPrice;
             delete apt._originalService;
+            this.logImmutableAudit('appointment_finalized', apt);
 
             this.closeModal();
             this.saveState();
@@ -11623,6 +11650,7 @@ const app = {
         };
 
         this.state.appointments.push(appointment);
+        this.logImmutableAudit('appointment_booked', appointment);
         this.saveState();
 
         // [PUSH NOTIFICATION] Notificar barbeiro do novo agendamento
